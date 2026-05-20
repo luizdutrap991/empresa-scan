@@ -1,46 +1,30 @@
 import { useMemo, useState } from "react";
 
 const API_BASE = "https://publica.cnpj.ws/cnpj/";
-const WHATSAPP_NUMERO = "5562992061646";
+const WHATSAPP_NUMERO = "5562999999999";
 
 export default function App() {
+  const [aba, setAba] = useState("individual");
   const [cnpj, setCnpj] = useState("");
   const [dados, setDados] = useState(null);
   const [erro, setErro] = useState("");
   const [loading, setLoading] = useState(false);
-  const [verJson, setVerJson] = useState(false);
-  const [copiado, setCopiado] = useState(false);
+
+  const [listaCnpjs, setListaCnpjs] = useState("");
+  const [resultadosLote, setResultadosLote] = useState([]);
+  const [loadingLote, setLoadingLote] = useState(false);
+  const [progresso, setProgresso] = useState({ atual: 0, total: 0 });
 
   const cnpjLimpo = cnpj.replace(/\D/g, "");
 
   const resumo = useMemo(() => {
     if (!dados) return null;
-
-    const est = dados.estabelecimento || {};
-    const cidade = est.cidade || {};
-    const estado = est.estado || {};
-    const cnae = est.atividade_principal || {};
-
-    return {
-      razaoSocial: dados.razao_social || "Não informado",
-      fantasia: est.nome_fantasia || "Não informado",
-      situacao: est.situacao_cadastral || "Não informado",
-      cnpj: formatarCNPJ(est.cnpj || cnpjLimpo),
-      capitalSocial: formatarCapitalSocial(dados.capital_social),
-      endereco: montarEndereco(est),
-      cidadeUf: `${cidade.nome || "Não informado"}/${estado.sigla || ""}`,
-      cnae: cnae.descricao || "Não informado",
-      telefone: montarTelefone(est),
-      email: est.email || "Não informado",
-      inscricoesEstaduais: montarInscricoesEstaduais(est.inscricoes_estaduais),
-    };
+    return normalizarDadosEmpresa(dados, cnpjLimpo);
   }, [dados, cnpjLimpo]);
 
   async function consultarCNPJ() {
     setErro("");
     setDados(null);
-    setCopiado(false);
-    setVerJson(false);
 
     if (cnpjLimpo.length !== 14) {
       setErro("Informe um CNPJ válido com 14 dígitos.");
@@ -49,14 +33,7 @@ export default function App() {
 
     try {
       setLoading(true);
-
-      const resposta = await fetch(`${API_BASE}${cnpjLimpo}`);
-
-      if (!resposta.ok) {
-        throw new Error("CNPJ não encontrado ou serviço indisponível no momento.");
-      }
-
-      const json = await resposta.json();
+      const json = await buscarCNPJ(cnpjLimpo);
       setDados(json);
     } catch (err) {
       setErro(err.message || "Não foi possível consultar este CNPJ.");
@@ -65,28 +42,85 @@ export default function App() {
     }
   }
 
-  async function copiarJson() {
-    if (!dados) return;
+  async function consultarEmLote() {
+    const cnpjs = extrairCNPJs(listaCnpjs);
 
-    await navigator.clipboard.writeText(JSON.stringify(dados, null, 2));
-    setCopiado(true);
+    setResultadosLote([]);
+    setProgresso({ atual: 0, total: cnpjs.length });
 
-    setTimeout(() => setCopiado(false), 2000);
+    if (cnpjs.length === 0) {
+      setResultadosLote([
+        {
+          statusConsulta: "Erro",
+          erro: "Nenhum CNPJ válido encontrado.",
+        },
+      ]);
+      return;
+    }
+
+    try {
+      setLoadingLote(true);
+
+      const resultados = [];
+
+      for (let i = 0; i < cnpjs.length; i++) {
+        const cnpjAtual = cnpjs[i];
+        setProgresso({ atual: i + 1, total: cnpjs.length });
+
+        try {
+          const json = await buscarCNPJ(cnpjAtual);
+          resultados.push({
+            ...normalizarDadosEmpresa(json, cnpjAtual),
+            statusConsulta: "Consultado",
+            erro: "",
+          });
+        } catch (err) {
+          resultados.push({
+            cnpj: formatarCNPJ(cnpjAtual),
+            razaoSocial: "",
+            fantasia: "",
+            situacao: "",
+            cidadeUf: "",
+            cnae: "",
+            telefone: "",
+            email: "",
+            capitalSocial: "",
+            endereco: "",
+            statusConsulta: "Erro",
+            erro: err.message || "Erro na consulta",
+          });
+        }
+
+        await esperar(450);
+      }
+
+      setResultadosLote(resultados);
+    } finally {
+      setLoadingLote(false);
+    }
   }
 
   function exportarPDF() {
     window.print();
   }
 
+  function exportarCSVIndividual() {
+    if (!resumo) return;
+    baixarCSV("consulta-cnpj-individual.csv", [resumo]);
+  }
+
+  function exportarCSVLote() {
+    if (!resultadosLote.length) return;
+    baixarCSV("consulta-cnpj-lote.csv", resultadosLote);
+  }
+
   function abrirWhatsApp() {
-    const texto = dados
+    const texto = resumo
       ? `Olá! Consultei este CNPJ no EmpresaScan:%0A%0ACNPJ: ${resumo.cnpj}%0ARazão Social: ${resumo.razaoSocial}%0ASituação: ${resumo.situacao}%0ACidade/UF: ${resumo.cidadeUf}`
       : "Olá! Quero saber mais sobre a consulta de CNPJ do EmpresaScan.";
 
     window.open(`https://wa.me/${WHATSAPP_NUMERO}?text=${texto}`, "_blank");
   }
-
-  const camposPreenchidos = dados ? contarCamposPreenchidos(dados) : 0;
 
   return (
     <main className="min-h-screen bg-slate-100 text-slate-900">
@@ -116,16 +150,16 @@ export default function App() {
         <div className="mx-auto grid max-w-7xl items-center gap-10 md:grid-cols-2">
           <div>
             <div className="mb-4 inline-flex rounded-full border border-white/20 px-4 py-2 text-sm text-blue-100">
-              Consulta pública, rápida e organizada
+              Versão 1.2 — Consulta individual e em lote
             </div>
 
             <h1 className="text-4xl font-black leading-tight md:text-6xl">
-              Consulte CNPJ em segundos com visual profissional.
+              Consulte empresas e gere relatórios comerciais.
             </h1>
 
             <p className="mt-5 max-w-xl text-lg text-slate-300">
-              Veja razão social, situação cadastral, endereço, CNAE, contatos,
-              inscrições estaduais, JSON bruto e todos os dados retornados pela API.
+              Consulte CNPJs individualmente ou em lote, visualize dados cadastrais
+              organizados e exporte relatórios em PDF ou CSV.
             </p>
 
             <div className="mt-8 flex flex-col gap-3 sm:flex-row">
@@ -133,7 +167,7 @@ export default function App() {
                 href="#consulta"
                 className="rounded-xl bg-blue-600 px-6 py-3 text-center font-bold text-white hover:bg-blue-700"
               >
-                Consultar agora
+                Começar consulta
               </a>
 
               <button
@@ -147,12 +181,12 @@ export default function App() {
 
           <div className="rounded-3xl border border-white/10 bg-white/10 p-6 shadow-2xl backdrop-blur">
             <div className="rounded-2xl bg-white p-5 text-slate-900">
-              <p className="text-sm font-semibold text-blue-600">Prévia do relatório</p>
-              <div className="mt-4 space-y-3">
-                <Skeleton label="Razão Social" />
-                <Skeleton label="Situação" />
-                <Skeleton label="Cidade/UF" />
-                <Skeleton label="CNAE Principal" />
+              <p className="text-sm font-semibold text-blue-600">Painel de resultados</p>
+              <div className="mt-4 grid grid-cols-2 gap-3">
+                <MiniCard label="Consulta individual" value="CNPJ" />
+                <MiniCard label="Consulta em lote" value="CSV" />
+                <MiniCard label="Exportação" value="PDF" />
+                <MiniCard label="Relatório" value="Empresarial" />
               </div>
             </div>
           </div>
@@ -161,181 +195,330 @@ export default function App() {
 
       <section id="consulta" className="px-4 py-10">
         <div className="mx-auto max-w-7xl">
-          <div className="no-print rounded-3xl bg-white p-6 shadow-sm md:p-8">
-            <div className="mb-6">
-              <p className="text-sm font-bold uppercase tracking-wide text-blue-600">
-                Área de consulta
-              </p>
-              <h2 className="mt-2 text-3xl font-black">Consultar CNPJ</h2>
-              <p className="mt-2 text-slate-600">
-                Digite o CNPJ com ou sem pontuação.
-              </p>
-            </div>
-
-            <div className="flex flex-col gap-3 md:flex-row">
-              <input
-                value={cnpj}
-                onChange={(e) => setCnpj(formatarCNPJ(e.target.value))}
-                onKeyDown={(e) => e.key === "Enter" && consultarCNPJ()}
-                placeholder="00.000.000/0000-00"
-                className="h-14 flex-1 rounded-2xl border border-slate-300 px-5 text-lg outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
-              />
+          <div className="no-print mb-6 rounded-3xl bg-white p-3 shadow-sm">
+            <div className="grid gap-2 md:grid-cols-2">
+              <button
+                onClick={() => setAba("individual")}
+                className={`rounded-2xl px-5 py-4 font-black ${
+                  aba === "individual"
+                    ? "bg-blue-600 text-white"
+                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                }`}
+              >
+                Consulta individual
+              </button>
 
               <button
-                onClick={consultarCNPJ}
-                disabled={loading}
-                className="h-14 rounded-2xl bg-blue-600 px-8 font-bold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                onClick={() => setAba("lote")}
+                className={`rounded-2xl px-5 py-4 font-black ${
+                  aba === "lote"
+                    ? "bg-blue-600 text-white"
+                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                }`}
               >
-                {loading ? "Consultando..." : "Consultar"}
+                Consulta em lote
               </button>
             </div>
-
-            {erro && (
-              <div className="mt-5 rounded-2xl border border-red-200 bg-red-50 p-4 font-medium text-red-700">
-                {erro}
-              </div>
-            )}
           </div>
 
-          {loading && (
-            <div className="mt-6 rounded-3xl bg-white p-8 text-center shadow-sm">
-              <div className="mx-auto mb-4 h-12 w-12 animate-spin rounded-full border-4 border-slate-200 border-t-blue-600" />
-              <p className="font-semibold text-slate-600">
-                Buscando informações do CNPJ...
-              </p>
-            </div>
+          {aba === "individual" && (
+            <ConsultaIndividual
+              cnpj={cnpj}
+              setCnpj={setCnpj}
+              consultarCNPJ={consultarCNPJ}
+              loading={loading}
+              erro={erro}
+            />
           )}
 
-          {dados && resumo && (
-            <div className="print-area mt-6 rounded-3xl bg-white p-6 shadow-sm md:p-8">
-              <div className="mb-6 flex flex-col justify-between gap-4 md:flex-row md:items-start">
-                <div>
-                  <p className="text-sm font-bold uppercase tracking-wide text-blue-600">
-                    Relatório de consulta
-                  </p>
-                  <h2 className="mt-2 text-3xl font-black">{resumo.razaoSocial}</h2>
-                  <p className="mt-1 text-slate-600">{resumo.cnpj}</p>
-                </div>
+          {aba === "lote" && (
+            <ConsultaLote
+              listaCnpjs={listaCnpjs}
+              setListaCnpjs={setListaCnpjs}
+              consultarEmLote={consultarEmLote}
+              loadingLote={loadingLote}
+              progresso={progresso}
+              resultadosLote={resultadosLote}
+              exportarCSVLote={exportarCSVLote}
+            />
+          )}
 
-                <div className="no-print flex flex-wrap gap-2">
-                  <button
-                    onClick={copiarJson}
-                    className="rounded-xl bg-slate-900 px-4 py-2 font-semibold text-white hover:bg-slate-700"
-                  >
-                    {copiado ? "JSON copiado!" : "Copiar JSON"}
-                  </button>
-
-                  <button
-                    onClick={() => setVerJson(!verJson)}
-                    className="rounded-xl border border-slate-300 px-4 py-2 font-semibold hover:bg-slate-50"
-                  >
-                    {verJson ? "Ocultar JSON" : "Ver JSON bruto"}
-                  </button>
-
-                  <button
-                    onClick={exportarPDF}
-                    className="rounded-xl border border-slate-300 px-4 py-2 font-semibold hover:bg-slate-50"
-                  >
-                    Exportar PDF
-                  </button>
-
-                  <button
-                    onClick={abrirWhatsApp}
-                    className="rounded-xl bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-700"
-                  >
-                    WhatsApp
-                  </button>
-                </div>
-              </div>
-
-              <div className="mb-6 grid gap-4 md:grid-cols-4">
-                <InfoCard titulo="Situação" valor={resumo.situacao} destaque />
-                <InfoCard titulo="Cidade/UF" valor={resumo.cidadeUf} />
-                <InfoCard titulo="Capital Social" valor={resumo.capitalSocial} />
-                <InfoCard titulo="Campos preenchidos" valor={camposPreenchidos} />
-              </div>
-
-              <section className="mb-8 rounded-3xl border border-slate-200 p-5">
-                <h3 className="mb-4 text-2xl font-black">Resumo cadastral</h3>
-
-                <div className="grid gap-4 md:grid-cols-2">
-                  <ResumoItem label="Razão social" value={resumo.razaoSocial} />
-                  <ResumoItem label="Nome fantasia" value={resumo.fantasia} />
-                  <ResumoItem label="Situação" value={resumo.situacao} />
-                  <ResumoItem label="Endereço" value={resumo.endereco} />
-                  <ResumoItem label="Cidade/UF" value={resumo.cidadeUf} />
-                  <ResumoItem label="CNAE principal" value={resumo.cnae} />
-                  <ResumoItem label="Telefone" value={resumo.telefone} />
-                  <ResumoItem label="E-mail" value={resumo.email} />
-                  <ResumoItem
-                    label="Inscrições estaduais"
-                    value={resumo.inscricoesEstaduais}
-                    full
-                  />
-                </div>
-              </section>
-
-              {verJson && (
-                <section className="mb-8 rounded-3xl bg-slate-950 p-5">
-                  <h3 className="mb-4 text-xl font-black text-white">JSON bruto</h3>
-                  <pre className="max-h-[500px] overflow-auto text-sm text-slate-100">
-                    {JSON.stringify(dados, null, 2)}
-                  </pre>
-                </section>
-              )}
-
-              <section>
-                <h3 className="mb-2 text-2xl font-black">Todos os dados retornados</h3>
-                <p className="mb-5 text-slate-600">
-                  Esta seção é dinâmica e renderiza automaticamente objetos, listas,
-                  listas de objetos e campos que podem variar entre CNPJs.
-                </p>
-
-                <RenderDinamico data={dados} />
-              </section>
-            </div>
+          {aba === "individual" && dados && resumo && (
+            <RelatorioIndividual
+              resumo={resumo}
+              dados={dados}
+              exportarPDF={exportarPDF}
+              exportarCSVIndividual={exportarCSVIndividual}
+              abrirWhatsApp={abrirWhatsApp}
+            />
           )}
         </div>
       </section>
 
       <section id="recursos" className="no-print px-4 pb-16">
         <div className="mx-auto max-w-7xl rounded-3xl bg-slate-950 p-8 text-white">
-          <h2 className="text-3xl font-black">Recursos do MVP</h2>
+          <h2 className="text-3xl font-black">Recursos da Versão 1.2</h2>
 
           <div className="mt-6 grid gap-4 md:grid-cols-3">
-            <Feature title="Consulta em tempo real" text="Busca dados diretamente na API pública de CNPJ." />
-            <Feature title="Relatório profissional" text="Resumo visual com dados principais da empresa." />
-            <Feature title="Exportação PDF" text="Gera PDF pelo recurso de impressão do navegador." />
-            <Feature title="JSON completo" text="Permite visualizar e copiar o JSON bruto." />
-            <Feature title="Dados dinâmicos" text="Renderiza automaticamente qualquer estrutura retornada." />
-            <Feature title="WhatsApp" text="Abre uma mensagem pronta com os dados consultados." />
+            <Feature title="Consulta individual" text="Busca completa por CNPJ." />
+            <Feature title="Consulta em lote" text="Cole vários CNPJs e consulte em sequência." />
+            <Feature title="Exportação CSV" text="Baixe os resultados para abrir no Excel." />
+            <Feature title="Relatório PDF" text="Gere relatório visual da consulta individual." />
+            <Feature title="WhatsApp" text="Compartilhe o resultado principal com mensagem pronta." />
+            <Feature title="Base para versão Pro" text="Estrutura pronta para login, histórico e planos." />
           </div>
         </div>
       </section>
 
       <footer className="no-print border-t border-slate-200 bg-white px-4 py-6 text-center text-sm text-slate-500">
-        EmpresaScan © {new Date().getFullYear()} — Consulta inteligente de CNPJ.
+        EmpresaScan © {new Date().getFullYear()} — Consulta inteligente de empresas.
       </footer>
     </main>
   );
 }
 
-function Skeleton({ label }) {
+function ConsultaIndividual({ cnpj, setCnpj, consultarCNPJ, loading, erro }) {
   return (
-    <div>
-      <p className="mb-1 text-xs font-bold uppercase text-slate-400">{label}</p>
-      <div className="h-4 w-full rounded bg-slate-200" />
+    <div className="no-print rounded-3xl bg-white p-6 shadow-sm md:p-8">
+      <div className="mb-6">
+        <p className="text-sm font-bold uppercase tracking-wide text-blue-600">
+          Área de consulta
+        </p>
+        <h2 className="mt-2 text-3xl font-black">Consultar CNPJ</h2>
+        <p className="mt-2 text-slate-600">Digite o CNPJ com ou sem pontuação.</p>
+      </div>
+
+      <div className="flex flex-col gap-3 md:flex-row">
+        <input
+          value={cnpj}
+          onChange={(e) => setCnpj(formatarCNPJ(e.target.value))}
+          onKeyDown={(e) => e.key === "Enter" && consultarCNPJ()}
+          placeholder="00.000.000/0000-00"
+          className="h-14 flex-1 rounded-2xl border border-slate-300 px-5 text-lg outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
+        />
+
+        <button
+          onClick={consultarCNPJ}
+          disabled={loading}
+          className="h-14 rounded-2xl bg-blue-600 px-8 font-bold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {loading ? "Consultando..." : "Consultar"}
+        </button>
+      </div>
+
+      {erro && (
+        <div className="mt-5 rounded-2xl border border-red-200 bg-red-50 p-4 font-medium text-red-700">
+          {erro}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ConsultaLote({
+  listaCnpjs,
+  setListaCnpjs,
+  consultarEmLote,
+  loadingLote,
+  progresso,
+  resultadosLote,
+  exportarCSVLote,
+}) {
+  return (
+    <div className="no-print rounded-3xl bg-white p-6 shadow-sm md:p-8">
+      <div className="mb-6">
+        <p className="text-sm font-bold uppercase tracking-wide text-blue-600">
+          Consulta em lote
+        </p>
+        <h2 className="mt-2 text-3xl font-black">Consultar vários CNPJs</h2>
+        <p className="mt-2 text-slate-600">
+          Cole os CNPJs separados por linha, vírgula, ponto e vírgula ou espaço.
+        </p>
+      </div>
+
+      <textarea
+        value={listaCnpjs}
+        onChange={(e) => setListaCnpjs(e.target.value)}
+        placeholder={`00.000.000/0001-91\n11.111.111/0001-11\n22.222.222/0001-22`}
+        className="min-h-44 w-full rounded-2xl border border-slate-300 p-5 text-lg outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
+      />
+
+      <div className="mt-4 flex flex-col gap-3 md:flex-row">
+        <button
+          onClick={consultarEmLote}
+          disabled={loadingLote}
+          className="rounded-2xl bg-blue-600 px-8 py-4 font-bold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {loadingLote ? "Consultando lote..." : "Consultar lote"}
+        </button>
+
+        {resultadosLote.length > 0 && (
+          <button
+            onClick={exportarCSVLote}
+            className="rounded-2xl border border-slate-300 px-8 py-4 font-bold hover:bg-slate-50"
+          >
+            Baixar CSV
+          </button>
+        )}
+      </div>
+
+      {loadingLote && (
+        <div className="mt-5">
+          <div className="mb-2 flex justify-between text-sm font-bold text-slate-600">
+            <span>Processando consultas</span>
+            <span>
+              {progresso.atual} de {progresso.total}
+            </span>
+          </div>
+
+          <div className="h-3 overflow-hidden rounded-full bg-slate-200">
+            <div
+              className="h-full bg-blue-600 transition-all"
+              style={{
+                width: `${progresso.total ? (progresso.atual / progresso.total) * 100 : 0}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {resultadosLote.length > 0 && (
+        <div className="mt-8 overflow-hidden rounded-3xl border border-slate-200">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[1100px] text-left text-sm">
+              <thead className="bg-slate-950 text-white">
+                <tr>
+                  <Th>CNPJ</Th>
+                  <Th>Razão Social</Th>
+                  <Th>Fantasia</Th>
+                  <Th>Situação</Th>
+                  <Th>Cidade/UF</Th>
+                  <Th>CNAE</Th>
+                  <Th>Telefone</Th>
+                  <Th>E-mail</Th>
+                  <Th>Status</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {resultadosLote.map((item, index) => (
+                  <tr key={index} className="border-b border-slate-200 odd:bg-white even:bg-slate-50">
+                    <Td>{item.cnpj}</Td>
+                    <Td>{item.razaoSocial || "-"}</Td>
+                    <Td>{item.fantasia || "-"}</Td>
+                    <Td>{item.situacao || "-"}</Td>
+                    <Td>{item.cidadeUf || "-"}</Td>
+                    <Td>{item.cnae || "-"}</Td>
+                    <Td>{item.telefone || "-"}</Td>
+                    <Td>{item.email || "-"}</Td>
+                    <Td>
+                      <span
+                        className={`rounded-full px-3 py-1 text-xs font-black ${
+                          item.statusConsulta === "Consultado"
+                            ? "bg-emerald-100 text-emerald-700"
+                            : "bg-red-100 text-red-700"
+                        }`}
+                      >
+                        {item.statusConsulta}
+                      </span>
+                    </Td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RelatorioIndividual({
+  resumo,
+  dados,
+  exportarPDF,
+  exportarCSVIndividual,
+  abrirWhatsApp,
+}) {
+  return (
+    <div className="print-area mt-6 rounded-3xl bg-white p-6 shadow-sm md:p-8">
+      <div className="mb-8 flex flex-col justify-between gap-4 border-b border-slate-200 pb-6 md:flex-row md:items-start">
+        <div>
+          <p className="text-sm font-bold uppercase tracking-wide text-blue-600">
+            Relatório empresarial
+          </p>
+          <h2 className="mt-2 text-3xl font-black">{resumo.razaoSocial}</h2>
+          <p className="mt-1 text-slate-600">{resumo.cnpj}</p>
+        </div>
+
+        <div className="no-print flex flex-wrap gap-2">
+          <button
+            onClick={exportarPDF}
+            className="rounded-xl border border-slate-300 px-4 py-2 font-semibold hover:bg-slate-50"
+          >
+            Exportar PDF
+          </button>
+
+          <button
+            onClick={exportarCSVIndividual}
+            className="rounded-xl border border-slate-300 px-4 py-2 font-semibold hover:bg-slate-50"
+          >
+            Baixar CSV
+          </button>
+
+          <button
+            onClick={abrirWhatsApp}
+            className="rounded-xl bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-700"
+          >
+            WhatsApp
+          </button>
+        </div>
+      </div>
+
+      <div className="mb-8 grid gap-4 md:grid-cols-4">
+        <InfoCard titulo="Situação" valor={resumo.situacao} destaque />
+        <InfoCard titulo="Cidade/UF" valor={resumo.cidadeUf} />
+        <InfoCard titulo="Capital Social" valor={resumo.capitalSocial} />
+        <InfoCard titulo="Campos preenchidos" valor={contarCamposPreenchidos(dados)} />
+      </div>
+
+      <section className="mb-8 rounded-3xl border border-slate-200 p-5">
+        <h3 className="mb-4 text-2xl font-black">Resumo cadastral</h3>
+
+        <div className="grid gap-4 md:grid-cols-2">
+          <ResumoItem label="Razão social" value={resumo.razaoSocial} />
+          <ResumoItem label="Nome fantasia" value={resumo.fantasia} />
+          <ResumoItem label="Situação" value={resumo.situacao} />
+          <ResumoItem label="Data de abertura" value={resumo.dataAbertura} />
+          <ResumoItem label="Porte" value={resumo.porte} />
+          <ResumoItem label="Natureza jurídica" value={resumo.naturezaJuridica} />
+          <ResumoItem label="CNAE principal" value={resumo.cnae} full />
+          <ResumoItem label="Endereço" value={resumo.endereco} full />
+          <ResumoItem label="Telefone" value={resumo.telefone} />
+          <ResumoItem label="E-mail" value={resumo.email} />
+          <ResumoItem label="Inscrições estaduais" value={resumo.inscricoesEstaduais} full />
+        </div>
+      </section>
+
+      <section className="rounded-3xl border border-slate-200 p-5">
+        <h3 className="mb-4 text-2xl font-black">Dados complementares</h3>
+        <RenderDinamico data={dados} />
+      </section>
+    </div>
+  );
+}
+
+function MiniCard({ label, value }) {
+  return (
+    <div className="rounded-2xl bg-slate-100 p-4">
+      <p className="text-xs font-bold uppercase text-slate-500">{label}</p>
+      <p className="mt-1 text-xl font-black">{value}</p>
     </div>
   );
 }
 
 function InfoCard({ titulo, valor, destaque }) {
   return (
-    <div
-      className={`rounded-3xl p-5 ${
-        destaque ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-900"
-      }`}
-    >
+    <div className={`rounded-3xl p-5 ${destaque ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-900"}`}>
       <p className={`text-sm font-bold ${destaque ? "text-blue-100" : "text-slate-500"}`}>
         {titulo}
       </p>
@@ -364,29 +547,22 @@ function Feature({ title, text }) {
 
 function RenderDinamico({ data, nome, nivel = 0 }) {
   if (data === null || data === undefined || data === "") {
-    return (
-      <div className="rounded-xl bg-slate-50 p-3 text-slate-500">
-        {nome && <strong>{humanizar(nome)}: </strong>}
-        Não informado
-      </div>
-    );
+    return null;
   }
 
   if (Array.isArray(data)) {
+    if (data.length === 0) return null;
+
     return (
       <div className="space-y-3">
         {nome && <Titulo nivel={nivel}>{humanizar(nome)}</Titulo>}
 
-        {data.length === 0 ? (
-          <div className="rounded-xl bg-slate-50 p-3 text-slate-500">Lista vazia</div>
-        ) : (
-          data.map((item, index) => (
-            <div key={index} className="rounded-2xl border border-slate-200 p-4">
-              <p className="mb-3 text-sm font-black text-blue-600">Item {index + 1}</p>
-              <RenderDinamico data={item} nivel={nivel + 1} />
-            </div>
-          ))
-        )}
+        {data.map((item, index) => (
+          <div key={index} className="rounded-2xl border border-slate-200 p-4">
+            <p className="mb-3 text-sm font-black text-blue-600">Item {index + 1}</p>
+            <RenderDinamico data={item} nivel={nivel + 1} />
+          </div>
+        ))}
       </div>
     );
   }
@@ -415,8 +591,106 @@ function RenderDinamico({ data, nome, nivel = 0 }) {
 
 function Titulo({ children, nivel }) {
   const tamanho = nivel <= 1 ? "text-xl" : "text-lg";
-
   return <h4 className={`${tamanho} font-black text-slate-800`}>{children}</h4>;
+}
+
+function Th({ children }) {
+  return <th className="px-4 py-3 font-black">{children}</th>;
+}
+
+function Td({ children }) {
+  return <td className="px-4 py-3 align-top">{children}</td>;
+}
+
+async function buscarCNPJ(cnpj) {
+  const resposta = await fetch(`${API_BASE}${cnpj}`);
+
+  if (!resposta.ok) {
+    throw new Error("CNPJ não encontrado ou serviço indisponível.");
+  }
+
+  return resposta.json();
+}
+
+function normalizarDadosEmpresa(dados, cnpjOriginal = "") {
+  const est = dados.estabelecimento || {};
+  const cidade = est.cidade || {};
+  const estado = est.estado || {};
+  const cnae = est.atividade_principal || {};
+
+  return {
+    cnpj: formatarCNPJ(est.cnpj || cnpjOriginal),
+    razaoSocial: dados.razao_social || "Não informado",
+    fantasia: est.nome_fantasia || "Não informado",
+    situacao: est.situacao_cadastral || "Não informado",
+    dataAbertura: formatarData(est.data_inicio_atividade),
+    porte: dados.porte?.descricao || "Não informado",
+    naturezaJuridica: dados.natureza_juridica?.descricao || "Não informado",
+    capitalSocial: formatarCapitalSocial(dados.capital_social),
+    endereco: montarEndereco(est),
+    cidadeUf: `${cidade.nome || "Não informado"}/${estado.sigla || ""}`,
+    cnae: cnae.descricao || "Não informado",
+    telefone: montarTelefone(est),
+    email: est.email || "Não informado",
+    inscricoesEstaduais: montarInscricoesEstaduais(est.inscricoes_estaduais),
+  };
+}
+
+function extrairCNPJs(texto) {
+  const encontrados = texto.match(/\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}/g) || [];
+
+  return [...new Set(encontrados.map((cnpj) => cnpj.replace(/\D/g, "")))].filter(
+    (cnpj) => cnpj.length === 14
+  );
+}
+
+function baixarCSV(nomeArquivo, dados) {
+  const colunas = [
+    "cnpj",
+    "razaoSocial",
+    "fantasia",
+    "situacao",
+    "dataAbertura",
+    "porte",
+    "naturezaJuridica",
+    "capitalSocial",
+    "endereco",
+    "cidadeUf",
+    "cnae",
+    "telefone",
+    "email",
+    "inscricoesEstaduais",
+    "statusConsulta",
+    "erro",
+  ];
+
+  const linhas = [
+    colunas.join(";"),
+    ...dados.map((item) =>
+      colunas
+        .map((coluna) => limparCSV(item[coluna] || ""))
+        .join(";")
+    ),
+  ];
+
+  const csv = "\uFEFF" + linhas.join("\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = nomeArquivo;
+  link.click();
+
+  URL.revokeObjectURL(url);
+}
+
+function limparCSV(valor) {
+  return `"${String(valor).replace(/"/g, '""')}"`;
+}
+
+function esperar(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function humanizar(texto) {
@@ -443,7 +717,7 @@ function formatarCEP(valor) {
 }
 
 function formatarData(valor) {
-  if (!valor || typeof valor !== "string") return valor;
+  if (!valor || typeof valor !== "string") return "Não informado";
 
   if (/^\d{4}-\d{2}-\d{2}/.test(valor)) {
     const [ano, mes, dia] = valor.slice(0, 10).split("-");
