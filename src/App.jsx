@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 
 const API_BASE = "https://publica.cnpj.ws/cnpj/";
-const WHATSAPP_NUMERO = "5562999999999";
+const WHATSAPP_NUMERO = "5562992061646";
 
 export default function App() {
   const [cnpj, setCnpj] = useState("");
